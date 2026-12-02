@@ -881,6 +881,7 @@ mod test {
         let restart_id = Uuid::new_v4();
         let request_id = RequestIdV0(1);
         let start_ena = Ena::new(42);
+        let big_uptime = u32::MAX as u64 + 1;
 
         let header = ResponseHeader::V0(ResponseHeaderV0 {
             restart_id: RestartId::new(restart_id.as_u128()),
@@ -928,6 +929,14 @@ mod test {
                         cbor_map! {
                            "class": "problem changed".to_string(),
                            "bonus_stuff": cbor_map!{ "foo": 1, "bar": 2, },
+                        },
+                    ),
+                    mk_ereport_list(
+                        TaskNameV0::Index(1),
+                        1,
+                        big_uptime,
+                        cbor_map! {
+                           "what": "this one has a 64-bit uptime".to_string()
                         },
                     ),
                 ],
@@ -997,6 +1006,20 @@ mod test {
                 KEY_PROTO_VERSION: 0,
                 "class": "problem changed",
                 "bonus_stuff": { "foo": 1, "bar": 2, },
+            },
+        );
+
+        assert_ereport_matches(
+            &ereports[3],
+            Ena(start_ena.0 + 3),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_APOLLO_13,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: big_uptime,
+                KEY_PROTO_VERSION: 0,
+                "what": "this one has a 64-bit uptime",
             },
         );
     }
