@@ -1813,13 +1813,22 @@ mod test {
                            "class": "valid".to_string()
                         },
                     ),
-                    // Recursive reference to forward reference
+                    // Valid back reference to invalid forward reference
                     mk_ereport_list(
                         TaskNameV0::Index(3),
                         1,
                         575,
                         cbor_map! {
-                           "class": "infinitely recursive".to_string()
+                           "class": "backref to invalid forward ref".to_string()
+                        },
+                    ),
+                    // Reference to itself
+                    mk_ereport_list(
+                        TaskNameV0::Index(6),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "references itself".to_string()
                         },
                     ),
                 ],
@@ -1840,7 +1849,7 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, initial_meta, "metadata should be unchanged");
-        let n_ereports = 6;
+        let n_ereports = 7;
         assert_eq!(
             ereports.len(),
             n_ereports,
@@ -1929,7 +1938,21 @@ mod test {
                 KEY_UPTIME: 570,
                 KEY_PROTO_VERSION: 0,
                 "invalid_ereport_task_name": "invalid forward reference to index 5",
-                "class": "invalid forward reference",
+                "class": "backref to invalid forward ref",
+            },
+        );
+        assert_ereport_matches(
+            &ereports[6],
+            Ena(start_ena.0 + 6),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: "6",
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 570,
+                KEY_PROTO_VERSION: 0,
+                "invalid_ereport_task_name": "invalid forward reference to index 5",
+                "class": "references itself",
             },
         );
     }
