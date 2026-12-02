@@ -379,7 +379,7 @@ fn decode_body_v0(
     struct EreportEntry<'a>(
         TaskNameV0<'a>,
         u8,
-        u32,
+        u64,
         #[serde(with = "serde_bytes")] &'a [u8],
     );
 
