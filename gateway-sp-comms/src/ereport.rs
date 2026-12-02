@@ -1740,4 +1740,197 @@ mod test {
             },
         );
     }
+
+    // Tests decoding packets with a variety of invalid task name references.
+    #[test]
+    fn invalid_task_name_refs() {
+        let log = logger("invalid_task_name_refs");
+        let mut packet = [0u8; 1024];
+        let restart_id = Uuid::new_v4();
+        let request_id = RequestIdV0(1);
+        let start_ena = Ena::new(42);
+        let bad_body = vec![0xBA, 0xDB, 0xAD]; // ba db ad
+
+        let header = ResponseHeader::V0(ResponseHeaderV0 {
+            restart_id: restart_id.as_u128().into(),
+            start_ena,
+            request_id,
+        });
+        let end = {
+            header
+                .write_to_prefix(&mut packet)
+                .expect("there should be room for the response header");
+            let mut len = std::mem::size_of::<ResponseHeader>();
+
+            // Empty metadata map
+            len +=
+                serialize_metadata(&mut packet[len..], &JsonObject::default());
+
+            len += serialize_ereport_list(
+                &mut packet[len..],
+                &[
+                    mk_ereport_list(
+                        TaskNameV0::Name(TASK_NAME_THINGY),
+                        1,
+                        569,
+                        cbor_map! {
+                            "class": "flagrant system error".to_string(),
+                            "badness": 10000,
+                        },
+                    ),
+                    // Name out of bounds
+                    mk_ereport_list(
+                        TaskNameV0::Index(46),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "name out of bounds".to_string(),
+                        },
+                    ),
+                    mk_ereport_list(
+                        TaskNameV0::Index(0),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "problem changed".to_string(),
+                           "bonus_stuff": cbor_map!{ "foo": 1, "bar": 2, },
+                        },
+                    ),
+                    // Invalid forward reference
+                    mk_ereport_list(
+                        TaskNameV0::Index(5),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "invalid forward reference".to_string(),
+                        },
+                    ),
+                    mk_ereport_list(
+                        TaskNameV0::Name(TASK_NAME_THINGY),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "valid".to_string()
+                        },
+                    ),
+                    // Recursive reference to forward reference
+                    mk_ereport_list(
+                        TaskNameV0::Index(3),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "infinitely recursive".to_string()
+                        },
+                    ),
+                ],
+            );
+            len
+        };
+        let packet = &packet[..end];
+
+        let initial_meta = json_map! {
+            KEY_ARCHIVE: "decadefaced".to_string(),
+            KEY_SERIAL: "BRM69000420".to_string(),
+        };
+        let mut meta = initial_meta.clone();
+
+        let (decoded_restart_id, decoded_request_id, ereports) =
+            decode_packet(&log, restart_id, &mut meta, packet);
+
+        assert_eq!(decoded_restart_id, restart_id);
+        assert_eq!(decoded_request_id, request_id);
+        assert_eq!(meta, initial_meta, "metadata should be unchanged");
+        let n_ereports = 6;
+        assert_eq!(
+            ereports.len(),
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
+        );
+
+        assert_ereport_matches(
+            &ereports[0],
+            start_ena,
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_THINGY,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 569,
+                KEY_PROTO_VERSION: 0,
+                "class": "flagrant system error",
+                "badness": 10000,
+            },
+        );
+
+        assert_ereport_matches(
+            &ereports[1],
+            Ena(start_ena.0 + 1),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: "46",
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 570,
+                KEY_PROTO_VERSION: 0,
+                "invalid_ereport_task_name": "invalid forward reference to index 46",
+                "class": "name out of bounds",
+            },
+        );
+
+        assert_ereport_matches(
+            &ereports[2],
+            Ena(start_ena.0 + 2),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_THINGY,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "class": "problem changed",
+                "bonus_stuff": { "foo": 1, "bar": 2, },
+            },
+        );
+        assert_ereport_matches(
+            &ereports[3],
+            Ena(start_ena.0 + 3),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: "5",
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 570,
+                KEY_PROTO_VERSION: 0,
+                "invalid_ereport_task_name": "invalid forward reference to index 5",
+                "class": "invalid forward reference",
+            },
+        );
+        assert_ereport_matches(
+            &ereports[4],
+            Ena(start_ena.0 + 4),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_THINGY,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "class": "valid",
+            },
+        );
+        assert_ereport_matches(
+            &ereports[5],
+            Ena(start_ena.0 + 5),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: "3",
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 570,
+                KEY_PROTO_VERSION: 0,
+                "invalid_ereport_task_name": "invalid forward reference to index 5",
+                "class": "invalid forward reference",
+            },
+        );
+    }
 }
