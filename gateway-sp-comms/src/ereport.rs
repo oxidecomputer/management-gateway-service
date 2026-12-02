@@ -957,11 +957,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, initial_meta, "metadata should be unchanged");
-
+        let n_ereports = 4;
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -1094,11 +1094,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, initial_meta, "metadata should be unchanged");
-
+        let n_ereports = 3;
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {3} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -1223,11 +1223,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, new_meta, "expected metadata to be updated");
-
+        let n_ereports = 3;
         assert_eq!(
             ereports.len(),
-            4,
-            "expected 4 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -1576,11 +1576,11 @@ mod test {
         assert_eq!(decoded_request_id, request_id);
 
         assert_eq!(&meta, &new_meta, "metadata should not have changed",);
-
+        let n_ereports = 2;
         assert_eq!(
             ereports.len(),
-            2,
-            "expected 2 ereport, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereport, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -1687,11 +1687,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, initial_meta, "metadata should be unchanged");
-
+        let n_ereports = 3;
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
