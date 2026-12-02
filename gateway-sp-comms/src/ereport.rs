@@ -1226,8 +1226,8 @@ mod test {
 
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            4,
+            "expected 4 ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
