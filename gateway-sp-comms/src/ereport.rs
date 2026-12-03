@@ -395,57 +395,91 @@ fn decode_body_v0(
         + 1 // ereport protocol version
     };
 
-    let decode_entry = |&EreportEntry(task_name, _, _, body_bytes)| -> Result<(String, JsonObject),EreportDecodeError> {
-        let task_name = {
+    let decode_body =
+        |body_bytes: &[u8]| -> Result<JsonObject, EreportBodyDecodeError> {
+            // Decode the body, which is a byte array containing a CBOR-encoded map.
+            let cbor_body = serde_cbor::from_slice::<
+                BTreeMap<CborValue, CborValue>,
+            >(body_bytes)?;
+
+            let mut data = serde_json::Map::with_capacity(
+                // Let's just do One Big Allocation with enough space for
+                // the whole thing! We'll need:
+                cbor_body.len() + metadata.len() + EXTRA_FIELDS,
+            );
+            convert_cbor_object_into(cbor_body, &mut data)?;
+            Ok(data)
+        };
+
+    let decode_task_name =
+        |pos, task_name| -> Result<String, TaskNameDecodeError> {
             // The task name may either be a string or the index of a previous
             // task name in the packet.
             //
             // I doubt the SP will emit task name indices that point at an
             // ereport whose task name is also an index, but it's not *that*
             // much harder to handle this case and continue traversing...
+            let mut current_pos = pos;
             let mut current_name = task_name;
             loop {
                 match current_name {
+                    // Task name indices cannot reference indices outside of the
+                    // packet's length.
+                    TaskNameV0::Index(i) if i >= cbor_ereports.len() => {
+                        return Err(TaskNameDecodeError::OutOfRange {
+                            pos: current_pos,
+                            index: i,
+                            len: cbor_ereports.len(),
+                        });
+                    }
+                    // A task name index that references itself would cause us
+                    // to loop infinitely, which is obviously not okay.
+                    TaskNameV0::Index(i) if i == current_pos => {
+                        return Err(TaskNameDecodeError::SelfReference {
+                            pos: current_pos,
+                        });
+                    }
+                    // Index references can only point to indices earlier in the
+                    // packet, in order to prevent reference cycles. This is a
+                    // pretty brute-force way of preventing cycles, but for the
+                    // SP to actually want to encode a forward reference, it
+                    // would have to know which task will emit the *next*
+                    // ereport, which hasn't happened yet. So, we don't support
+                    // an encoding that would only be useful if the SP could
+                    // predict the future.
+                    TaskNameV0::Index(i) if i > current_pos => {
+                        return Err(TaskNameDecodeError::ForwardReference {
+                            pos: current_pos,
+                            index: i,
+                        });
+                    }
                     TaskNameV0::Index(i) => {
-                        let &EreportEntry(name, _, _, _) = cbor_ereports.get(i).ok_or(EreportDecodeError::TaskNameIndex(i))?;
+                        let &EreportEntry(name, _, _, _) = &cbor_ereports[i];
                         current_name = name;
-                    },
+                        current_pos = i;
+                    }
                     TaskNameV0::Name(s) => {
-                        break s.to_owned();
+                        return Ok(s.to_owned());
                     }
                 }
             }
         };
-        // Decode the body, which is a byte array containing a CBOR-encoded map.
-        let cbor_body = serde_cbor::from_slice::<BTreeMap<CborValue, CborValue>>(
-            body_bytes,
-        )?;
-
-        let mut data = serde_json::Map::with_capacity(
-            // Let's just do One Big Allocation with enough space for
-            // the whole thing! We'll need:
-            cbor_body.len() + metadata.len() + EXTRA_FIELDS,
-        );
-        convert_cbor_object_into(cbor_body, &mut data)?;
-        Ok((task_name, data))
-    };
 
     let mut ena = header.start_ena;
-    for ereport @ &EreportEntry(task_name, task_gen, uptime_ms, body_bytes) in
-        &cbor_ereports
-    {
-        let mut data = match decode_entry(ereport) {
-            Ok((task_name, mut data)) => {
+    for (pos, ereport) in cbor_ereports.iter().enumerate() {
+        let &EreportEntry(task_name, task_gen, uptime_ms, body_bytes) = ereport;
+        let name_result = decode_task_name(pos, task_name);
+        let mut data = match decode_body(body_bytes) {
+            Ok(data) => {
                 trace!(
                     log,
                     "decoded ereport";
                     "ena" => ?ena,
-                    KEY_TASK_NAME => &task_name,
+                    KEY_TASK_NAME => ?name_result,
                     KEY_TASK_GEN => task_gen,
                     KEY_UPTIME => uptime_ms,
                     "data" => ?data,
                 );
-                data.insert(KEY_TASK_NAME.to_string(), task_name.into());
                 data
             }
             Err(error) => {
@@ -464,7 +498,7 @@ fn decode_body_v0(
                     log,
                     "received a malformed ereport";
                     "ena" => ?ena,
-                    KEY_TASK_NAME => ?task_name,
+                    KEY_TASK_NAME => ?name_result,
                     KEY_TASK_GEN => task_gen,
                     KEY_UPTIME => uptime_ms,
                     "error" => &error,
@@ -483,16 +517,42 @@ fn decode_body_v0(
                     "invalid_ereport_body_bytes".to_string(),
                     URL_SAFE_NO_PAD.encode(body_bytes).into(),
                 );
-                data.insert(
-                    KEY_TASK_NAME.to_string(),
-                    match task_name {
-                        TaskNameV0::Name(name) => name.to_owned().into(),
-                        TaskNameV0::Index(i) => i.into(),
-                    },
-                );
                 data
             }
         };
+
+        match name_result {
+            Ok(name) => {
+                data.insert(KEY_TASK_NAME.to_string(), name.into());
+            }
+            Err(error) => {
+                let error = InlineErrorChain::new(&error);
+                warn!(
+                    log,
+                    "received an ereport with an invalid task name";
+                    "ena" => ?ena,
+                    KEY_TASK_NAME => ?task_name,
+                    KEY_TASK_GEN => task_gen,
+                    KEY_UPTIME => uptime_ms,
+                    "error" => &error,
+                );
+                match task_name {
+                    TaskNameV0::Index(idx) => {
+                        data.insert(KEY_TASK_NAME.to_string(), idx.into());
+                    }
+                    TaskNameV0::Name(name) => {
+                        // N.B. that this should really be unreachable; if the
+                        // name was a string, it will always be valid, but we
+                        // must handle this here.
+                        data.insert(KEY_TASK_NAME.to_string(), name.into());
+                    }
+                }
+                data.insert(
+                    "invalid_task_name_error".to_string(),
+                    error.to_string().into(),
+                );
+            }
+        }
 
         // Populate task generation, uptime, ereport message version, and
         // metadata regardless of whether the ereport body was decoded
@@ -529,13 +589,27 @@ pub enum DecodeError {
 
 /// Errors that may occur while decoding an individual ereport.
 #[derive(Debug, Error, SlogInlineError)]
-enum EreportDecodeError {
+enum EreportBodyDecodeError {
     #[error("invalid body CBOR")]
     Parse(#[from] serde_cbor::Error),
-    #[error("task name index {0} out of range")]
-    TaskNameIndex(usize),
     #[error("body CBOR cannot be converted to JSON")]
     BodyToJson(#[from] CborToJsonError),
+}
+
+#[derive(Debug, Error, SlogInlineError)]
+enum TaskNameDecodeError {
+    #[error(
+        "ereport at index {pos}'s task name references ereport index \
+        {index}, but this packet only contains {len} ereports"
+    )]
+    OutOfRange { pos: usize, index: usize, len: usize },
+    #[error(
+        "ereport at index {pos}'s task name is a forward reference to index \
+        {index}, but task names can only reference earlier ereports"
+    )]
+    ForwardReference { pos: usize, index: usize },
+    #[error("ereport at index {pos}'s task name is a reference to itself")]
+    SelfReference { pos: usize },
 }
 
 fn convert_cbor_value(value: CborValue) -> Result<JsonValue, CborToJsonError> {
@@ -1737,6 +1811,233 @@ mod test {
                 KEY_PROTO_VERSION: 0,
                 "class": "problem changed",
                 "bonus_stuff": { "foo": 1, "bar": 2, },
+            },
+        );
+    }
+
+    // Tests decoding packets with a variety of invalid task name references.
+    #[test]
+    fn invalid_task_name_refs() {
+        let log = logger("invalid_task_name_refs");
+        let mut packet = [0u8; 1024];
+        let restart_id = Uuid::new_v4();
+        let request_id = RequestIdV0(1);
+        let start_ena = Ena::new(42);
+
+        let header = ResponseHeader::V0(ResponseHeaderV0 {
+            restart_id: restart_id.as_u128().into(),
+            start_ena,
+            request_id,
+        });
+        let end = {
+            header
+                .write_to_prefix(&mut packet)
+                .expect("there should be room for the response header");
+            let mut len = std::mem::size_of::<ResponseHeader>();
+
+            // Empty metadata map
+            len +=
+                serialize_metadata(&mut packet[len..], &JsonObject::default());
+
+            len += serialize_ereport_list(
+                &mut packet[len..],
+                &[
+                    mk_ereport_list(
+                        TaskNameV0::Name(TASK_NAME_THINGY),
+                        1,
+                        569,
+                        cbor_map! {
+                            "class": "flagrant system error".to_string(),
+                            "badness": 10000,
+                        },
+                    ),
+                    // Name out of bounds
+                    mk_ereport_list(
+                        TaskNameV0::Index(46),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "name out of bounds".to_string(),
+                        },
+                    ),
+                    mk_ereport_list(
+                        TaskNameV0::Index(0),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "problem changed".to_string(),
+                           "bonus_stuff": cbor_map!{ "foo": 1, "bar": 2, },
+                        },
+                    ),
+                    // Invalid forward reference
+                    mk_ereport_list(
+                        TaskNameV0::Index(5),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "invalid forward reference".to_string(),
+                        },
+                    ),
+                    mk_ereport_list(
+                        TaskNameV0::Name(TASK_NAME_THINGY),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "valid".to_string()
+                        },
+                    ),
+                    // Valid back reference to invalid forward reference
+                    mk_ereport_list(
+                        TaskNameV0::Index(3),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "backref to invalid forward ref".to_string()
+                        },
+                    ),
+                    // Reference to itself
+                    mk_ereport_list(
+                        TaskNameV0::Index(6),
+                        1,
+                        575,
+                        cbor_map! {
+                           "class": "references itself".to_string()
+                        },
+                    ),
+                ],
+            );
+            len
+        };
+        let packet = &packet[..end];
+
+        let initial_meta = json_map! {
+            KEY_ARCHIVE: "decadefaced".to_string(),
+            KEY_SERIAL: "BRM69000420".to_string(),
+        };
+        let mut meta = initial_meta.clone();
+
+        let (decoded_restart_id, decoded_request_id, ereports) =
+            decode_packet(&log, restart_id, &mut meta, packet);
+
+        assert_eq!(decoded_restart_id, restart_id);
+        assert_eq!(decoded_request_id, request_id);
+        assert_eq!(meta, initial_meta, "metadata should be unchanged");
+        let n_ereports = 7;
+        assert_eq!(
+            ereports.len(),
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
+        );
+
+        assert_ereport_matches(
+            &ereports[0],
+            start_ena,
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_THINGY,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 569,
+                KEY_PROTO_VERSION: 0,
+                "class": "flagrant system error",
+                "badness": 10000,
+            },
+        );
+
+        let err = TaskNameDecodeError::OutOfRange {
+            pos: 1,
+            index: 46,
+            len: n_ereports,
+        }
+        .to_string();
+        assert_ereport_matches(
+            &ereports[1],
+            Ena(start_ena.0 + 1),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: 46,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "invalid_task_name_error": err,
+                "class": "name out of bounds",
+            },
+        );
+
+        assert_ereport_matches(
+            &ereports[2],
+            Ena(start_ena.0 + 2),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_THINGY,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "class": "problem changed",
+                "bonus_stuff": { "foo": 1, "bar": 2, },
+            },
+        );
+
+        let err = TaskNameDecodeError::ForwardReference { pos: 3, index: 5 }
+            .to_string();
+        assert_ereport_matches(
+            &ereports[3],
+            Ena(start_ena.0 + 3),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: 5,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "invalid_task_name_error": err,
+                "class": "invalid forward reference",
+            },
+        );
+        assert_ereport_matches(
+            &ereports[4],
+            Ena(start_ena.0 + 4),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_THINGY,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "class": "valid",
+            },
+        );
+        let err = TaskNameDecodeError::ForwardReference { pos: 3, index: 5 }
+            .to_string();
+        assert_ereport_matches(
+            &ereports[5],
+            Ena(start_ena.0 + 5),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: 3,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "invalid_task_name_error": err,
+                "class": "backref to invalid forward ref",
+            },
+        );
+        let err = TaskNameDecodeError::SelfReference { pos: 6 }.to_string();
+        assert_ereport_matches(
+            &ereports[6],
+            Ena(start_ena.0 + 6),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: 6,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: 575,
+                KEY_PROTO_VERSION: 0,
+                "invalid_task_name_error": err,
+                "class": "references itself",
             },
         );
     }
