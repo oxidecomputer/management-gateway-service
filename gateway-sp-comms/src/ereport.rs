@@ -379,7 +379,7 @@ fn decode_body_v0(
     struct EreportEntry<'a>(
         TaskNameV0<'a>,
         u8,
-        u32,
+        u64,
         #[serde(with = "serde_bytes")] &'a [u8],
     );
 
@@ -881,6 +881,7 @@ mod test {
         let restart_id = Uuid::new_v4();
         let request_id = RequestIdV0(1);
         let start_ena = Ena::new(42);
+        let big_uptime = u32::MAX as u64 + 1;
 
         let header = ResponseHeader::V0(ResponseHeaderV0 {
             restart_id: RestartId::new(restart_id.as_u128()),
@@ -930,6 +931,14 @@ mod test {
                            "bonus_stuff": cbor_map!{ "foo": 1, "bar": 2, },
                         },
                     ),
+                    mk_ereport_list(
+                        TaskNameV0::Index(1),
+                        1,
+                        big_uptime,
+                        cbor_map! {
+                           "what": "this one has a 64-bit uptime".to_string()
+                        },
+                    ),
                 ],
             );
             len
@@ -948,11 +957,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, initial_meta, "metadata should be unchanged");
-
+        let n_ereports = 4;
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -997,6 +1006,20 @@ mod test {
                 KEY_PROTO_VERSION: 0,
                 "class": "problem changed",
                 "bonus_stuff": { "foo": 1, "bar": 2, },
+            },
+        );
+
+        assert_ereport_matches(
+            &ereports[3],
+            Ena(start_ena.0 + 3),
+            json_map! {
+                KEY_ARCHIVE: "decadefaced",
+                KEY_SERIAL: "BRM69000420",
+                KEY_TASK_NAME: TASK_NAME_APOLLO_13,
+                KEY_TASK_GEN: 1,
+                KEY_UPTIME: big_uptime,
+                KEY_PROTO_VERSION: 0,
+                "what": "this one has a 64-bit uptime",
             },
         );
     }
@@ -1071,11 +1094,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, initial_meta, "metadata should be unchanged");
-
+        let n_ereports = 3;
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -1200,11 +1223,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, new_meta, "expected metadata to be updated");
-
+        let n_ereports = 3;
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -1553,11 +1576,11 @@ mod test {
         assert_eq!(decoded_request_id, request_id);
 
         assert_eq!(&meta, &new_meta, "metadata should not have changed",);
-
+        let n_ereports = 2;
         assert_eq!(
             ereports.len(),
-            2,
-            "expected 2 ereport, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereport, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
@@ -1664,11 +1687,11 @@ mod test {
         assert_eq!(decoded_restart_id, restart_id);
         assert_eq!(decoded_request_id, request_id);
         assert_eq!(meta, initial_meta, "metadata should be unchanged");
-
+        let n_ereports = 3;
         assert_eq!(
             ereports.len(),
-            3,
-            "expected 3 ereports, but got: {ereports:#?}"
+            n_ereports,
+            "expected {n_ereports} ereports, but got: {ereports:#?}"
         );
 
         assert_ereport_matches(
