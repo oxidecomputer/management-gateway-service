@@ -1832,53 +1832,52 @@ async fn run_command(
                 return Ok(Output::Json(component_details_to_json(details)));
             }
 
-            /// Helper `struct` to pretty-print component details
+            /// Helper function to pretty-print component details
             ///
             /// This normally delegates to `Debug`, but prints `LastPostCode`,
             /// `PostCode`, and `Pcie` decoded values for convenience.
-            struct ComponentDetailPrinter(gateway_messages::ComponentDetails);
-            impl std::fmt::Display for ComponentDetailPrinter {
-                fn fmt(
-                    &self,
-                    f: &mut std::fmt::Formatter<'_>,
-                ) -> std::fmt::Result {
-                    use gateway_messages::ComponentDetails;
-                    match &self.0 {
-                        ComponentDetails::LastPostCode(p) => {
-                            let decoded = turin_post_decoder::decode(p.0);
-                            let detail = decoded.lines().join("\n    ");
-                            write!(f, "LastPostCode:\n    {detail}")
-                        }
-                        ComponentDetails::PostCode(p) => {
-                            let decoded = turin_post_decoder::decode(p.0);
-                            write!(f, "{}", decoded.lines().join("\n"))
-                        }
-                        ComponentDetails::Pcie(p) => {
-                            write!(
-                                f,
-                                "Pcie(PcieRegisterRead {{ \
-                                    bar: {:#x} \
-                                    offset: {:#x} \
-                                    reg_result: {}) \
-                                }})",
-                                p.bar,
-                                p.offset,
-                                match p.reg_result {
-                                    Ok(s) => format!("Ok({:#x})", s),
-                                    Err(e) => format!("Err({:#x})", e),
-                                }
-                            )
-                        }
-                        d => write!(f, "{d:?}"),
+            ///
+            /// `PostCode` entries are decoded using the stateful `decoder`,
+            /// since some codes span several consecutive entries.
+            fn format_detail(
+                entry: gateway_messages::ComponentDetails,
+                decoder: &mut turin_post_decoder::Decoder,
+            ) -> String {
+                use gateway_messages::ComponentDetails;
+                match entry {
+                    ComponentDetails::LastPostCode(p) => {
+                        let decoded = turin_post_decoder::decode(p.0);
+                        let detail = decoded.lines().join("\n    ");
+                        format!("LastPostCode:\n    {detail}")
                     }
+                    ComponentDetails::PostCode(p) => {
+                        decoder.decode(p.0).lines().join("\n")
+                    }
+                    ComponentDetails::Pcie(p) => {
+                        format!(
+                            "Pcie(PcieRegisterRead {{ \
+                                bar: {:#x} \
+                                offset: {:#x} \
+                                reg_result: {}) \
+                            }})",
+                            p.bar,
+                            p.offset,
+                            match p.reg_result {
+                                Ok(s) => format!("Ok({:#x})", s),
+                                Err(e) => format!("Err({:#x})", e),
+                            }
+                        )
+                    }
+                    d => format!("{d:?}"),
                 }
             }
 
-            let mut lines = Vec::new();
-            for entry in details.entries {
-                let d = ComponentDetailPrinter(entry);
-                lines.push(format!("{d}"));
-            }
+            let mut decoder = turin_post_decoder::Decoder::new();
+            let lines = details
+                .entries
+                .into_iter()
+                .map(|entry| format_detail(entry, &mut decoder))
+                .collect();
             Ok(Output::Lines(lines))
         }
         Command::ComponentVpd { component } => {
